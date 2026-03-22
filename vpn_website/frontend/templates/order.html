@@ -1,0 +1,253 @@
+{% extends "base.html" %}
+{% block title %}Оформление заказа{% endblock %}
+
+{% block content %}
+<h1 class="text-2xl font-bold mb-8 gradient-text">Оформление заказа</h1>
+
+<div class="mb-6 p-4 bg-indigo-900/30 border border-indigo-700 rounded-xl text-sm text-indigo-200">
+    💡 Если у вас работает TG, то сначала запустите бота <a href="https://t.me/totoev_server_bot" target="_blank" class="font-semibold text-indigo-400 underline hover:text-indigo-300">@totoev_server_bot</a>. Это облегчит Вам жизнь 😊
+</div>
+
+<form id="orderForm" class="space-y-6">
+
+    <!-- Шаг 1: Устройство -->
+    <div class="card rounded-xl p-6">
+        <h2 class="font-semibold mb-4">1. Выберите устройство</h2>
+        <div class="grid grid-cols-2 gap-3">
+            {% for device, label in [("iphone","📱 iPhone"),("android","🤖 Android"),("macbook","💻 MacBook"),("windows","🖥️ Windows")] %}
+            <label class="flex items-center gap-3 p-3 bg-slate-800 rounded-lg cursor-pointer hover:border-indigo-500 border border-transparent has-[:checked]:border-indigo-500 transition-colors">
+                <input type="radio" name="device_type" value="{{ device }}" class="sr-only" required>
+                <span class="text-sm">{{ label }}</span>
+            </label>
+            {% endfor %}
+        </div>
+    </div>
+
+    <!-- Шаг 2: Срок -->
+    <div class="card rounded-xl p-6">
+        <h2 class="font-semibold mb-4">2. Выберите срок</h2>
+        <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
+            {% for months, label in [(1,"1 мес."),(3,"3 мес."),(6,"6 мес."),(12,"12 мес.")] %}
+            <label class="p-3 bg-slate-800 rounded-lg cursor-pointer text-center border border-transparent has-[:checked]:border-indigo-500 transition-colors">
+                <input type="radio" name="months_count" value="{{ months }}" class="sr-only" required>
+                <div class="text-sm text-slate-400">{{ label }}</div>
+                <div class="font-bold text-white price-label" data-months="{{ months }}">{{ price * months }} ₽</div>
+            </label>
+            {% endfor %}
+        </div>
+    </div>
+
+    <!-- Шаг 3: Идентификация -->
+    <div class="card rounded-xl p-6">
+        <h2 class="font-semibold mb-4">3. Способ оформления</h2>
+
+        <!-- Переключатель -->
+        <div class="flex gap-3 mb-5">
+            <label class="flex-1 flex items-center gap-3 p-3 bg-slate-800 rounded-lg cursor-pointer border border-transparent has-[:checked]:border-indigo-500 transition-colors">
+                <input type="radio" name="tg_mode" value="with_tg" class="sr-only" checked>
+                <div>
+                    <div class="text-sm font-semibold text-white">📱 Через Telegram</div>
+                    <div class="text-xs text-indigo-400">{{ price }} ₽/мес</div>
+                </div>
+            </label>
+            <label class="flex-1 flex items-center gap-3 p-3 bg-slate-800 rounded-lg cursor-pointer border border-transparent has-[:checked]:border-indigo-500 transition-colors">
+                <input type="radio" name="tg_mode" value="no_tg" class="sr-only">
+                <div>
+                    <div class="text-sm font-semibold text-white">👤 Без Telegram</div>
+                    <div class="text-xs text-amber-400">{{ price_no_tg }} ₽/мес</div>
+                </div>
+            </label>
+        </div>
+
+        <!-- Поле для TG username -->
+        <div id="tg_field">
+            <p class="text-slate-400 text-sm mb-3">
+                Уведомления об окончании подписки придут в Telegram.<br>
+                Если у вас нет username — <button type="button" onclick="document.getElementById('tg_hint').classList.toggle('hidden')" class="text-indigo-400 underline">инструкция</button>.
+            </p>
+            <div id="tg_hint" class="hidden mb-3 p-4 bg-slate-800 rounded-lg text-sm text-slate-300">
+                <b>Как установить username в Telegram:</b><br>
+                1. Откройте Telegram → Настройки<br>
+                2. Нажмите на поле «Имя пользователя»<br>
+                3. Придумайте и сохраните username (например @ivan2024)<br>
+                4. Вернитесь сюда и введите его без символа @
+            </div>
+            <div class="flex items-center gap-2">
+                <span class="text-slate-400" id="at_sign">@</span>
+                <input type="text" id="tg_username_input" name="tg_username" placeholder="username" required
+                    class="flex-1 bg-slate-800 border border-slate-600 rounded-lg px-4 py-2 text-white focus:outline-none focus:border-indigo-500"
+                    pattern="[a-zA-Z0-9_]{5,}" title="От 5 символов, только буквы, цифры и _">
+            </div>
+        </div>
+
+        <!-- Поле для ника/имени (без TG) -->
+        <div id="no_tg_field" class="hidden">
+            <p class="text-slate-400 text-sm mb-3">
+                Придумайте любой ник или введите своё имя — по нему вы сможете найти свой ключ на странице «Мои заказы».
+            </p>
+            <div class="p-3 mb-3 bg-amber-900/30 border border-amber-700 rounded-lg text-sm text-amber-300">
+                ⚠️ После оплаты и подтверждения администратором, чтобы получить свой ключ зайдите в «Мои заказы» и напишите в поле поиска свой ник — отобразится Ваш ключ.
+            </div>
+            <input type="text" id="nickname_input" placeholder="Например: ivan или Иван Петров"
+                class="w-full bg-slate-800 border border-slate-600 rounded-lg px-4 py-2 text-white focus:outline-none focus:border-indigo-500"
+                minlength="2" title="Минимум 2 символа">
+        </div>
+
+        <input type="hidden" name="no_tg" id="no_tg_value" value="false">
+    </div>
+
+    <!-- Шаг 4: Оплата -->
+    <div class="card rounded-xl p-6">
+        <h2 class="font-semibold mb-4">4. Оплата</h2>
+        <div class="bg-slate-800 rounded-lg p-4 mb-4 space-y-2 text-sm">
+            <div class="flex justify-between">
+                <span class="text-slate-400">Карта Тбанк:</span>
+                <button type="button" id="btn_card" onclick="copyText('{{ card_number }}', 'btn_card', '{{ card_number }}')" class="font-mono text-white hover:text-indigo-400 transition-colors">{{ card_number }} 📋</button>
+            </div>
+            <div class="flex justify-between">
+                <span class="text-slate-400">По номеру телефона:</span>
+                <button type="button" id="btn_phone" onclick="copyText('{{ card_phone }}', 'btn_phone', '+7{{ card_phone[1:] }}')" class="font-mono text-white hover:text-indigo-400 transition-colors">+7{{ card_phone[1:] }} 📋</button>
+            </div>
+            <div class="flex justify-between font-bold pt-2 border-t border-slate-700">
+                <span>Сумма к оплате:</span>
+                <span id="total_amount" class="text-indigo-400">— ₽</span>
+            </div>
+        </div>
+        <p class="text-slate-400 text-sm mb-3">Загрузите скриншот чека или подтверждения перевода:</p>
+        <input type="file" name="screenshot" accept="image/*" required
+            class="w-full text-sm text-slate-400 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:bg-indigo-600 file:text-white hover:file:bg-indigo-700 cursor-pointer">
+    </div>
+
+    <button type="submit" class="btn-primary w-full text-white font-semibold py-3 rounded-xl text-lg transition-opacity">
+        Отправить заявку
+    </button>
+</form>
+
+<div id="errorMsg" class="hidden mt-4 p-4 bg-red-900/50 border border-red-700 rounded-xl text-red-300 text-sm"></div>
+
+<script>
+    const pricePerMonth = {{ price }};
+    const pricePerMonthNoTg = {{ price_no_tg }};
+    let isNoTg = false;
+
+    document.querySelectorAll('input[name="tg_mode"]').forEach(radio => {
+        radio.addEventListener('change', () => {
+            isNoTg = radio.value === 'no_tg';
+            document.getElementById('no_tg_value').value = isNoTg ? 'true' : 'false';
+
+            const tgField = document.getElementById('tg_field');
+            const noTgField = document.getElementById('no_tg_field');
+            const tgInput = document.getElementById('tg_username_input');
+            const nickInput = document.getElementById('nickname_input');
+
+            if (isNoTg) {
+                tgField.classList.add('hidden');
+                noTgField.classList.remove('hidden');
+                tgInput.removeAttribute('required');
+                nickInput.setAttribute('required', '');
+            } else {
+                tgField.classList.remove('hidden');
+                noTgField.classList.add('hidden');
+                tgInput.setAttribute('required', '');
+                nickInput.removeAttribute('required');
+            }
+
+            updatePriceLabels();
+            updateTotal();
+        });
+    });
+
+    function updatePriceLabels() {
+        const price = isNoTg ? pricePerMonthNoTg : pricePerMonth;
+        document.querySelectorAll('.price-label').forEach(el => {
+            el.textContent = (price * parseInt(el.dataset.months)) + ' ₽';
+        });
+    }
+
+    document.querySelectorAll('input[name="months_count"]').forEach(radio => {
+        radio.addEventListener('change', updateTotal);
+    });
+
+    function updateTotal() {
+        const months = document.querySelector('input[name="months_count"]:checked');
+        if (months) {
+            const price = isNoTg ? pricePerMonthNoTg : pricePerMonth;
+            document.getElementById('total_amount').textContent = (price * parseInt(months.value)) + ' ₽';
+        }
+    }
+
+    const params = new URLSearchParams(window.location.search);
+    const preMonths = params.get('months');
+    if (preMonths) {
+        const radio = document.querySelector(`input[name="months_count"][value="${preMonths}"]`);
+        if (radio) { radio.checked = true; updateTotal(); }
+    }
+
+    function copyText(text, btnId, displayText) {
+        // Fallback для HTTP (clipboard API требует HTTPS)
+        if (navigator.clipboard && window.isSecureContext) {
+            navigator.clipboard.writeText(text);
+        } else {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.focus();
+            ta.select();
+            document.execCommand('copy');
+            document.body.removeChild(ta);
+        }
+        // Визуальный отклик
+        if (btnId) {
+            const btn = document.getElementById(btnId);
+            const orig = btn.textContent;
+            btn.textContent = '✅ Скопировано!';
+            btn.classList.add('text-green-400');
+            btn.classList.remove('text-white');
+            setTimeout(() => {
+                btn.textContent = (displayText || orig) + ' 📋';
+                btn.classList.remove('text-green-400');
+                btn.classList.add('text-white');
+            }, 2000);
+        }
+    }
+
+    document.getElementById('orderForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+
+        // Если режим "без TG" — копируем nickname в скрытое поле tg_username
+        if (isNoTg) {
+            const nick = document.getElementById('nickname_input').value.trim();
+            document.getElementById('tg_username_input').value = nick;
+        }
+
+        const btn = e.target.querySelector('button[type="submit"]');
+        btn.textContent = 'Отправляем...';
+        btn.disabled = true;
+
+        const formData = new FormData(e.target);
+        try {
+            const resp = await fetch('/api/orders/create', { method: 'POST', body: formData });
+            const data = await resp.json();
+            if (resp.ok) {
+                window.location.href = `/status/${data.order_id}`;
+            } else {
+                showError(data.detail || 'Ошибка при отправке');
+                btn.textContent = 'Отправить заявку';
+                btn.disabled = false;
+            }
+        } catch {
+            showError('Ошибка соединения. Попробуйте ещё раз.');
+            btn.textContent = 'Отправить заявку';
+            btn.disabled = false;
+        }
+    });
+
+    function showError(msg) {
+        const el = document.getElementById('errorMsg');
+        el.textContent = msg;
+        el.classList.remove('hidden');
+    }
+</script>
+{% endblock %}

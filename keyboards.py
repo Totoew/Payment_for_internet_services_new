@@ -5,7 +5,7 @@ def get_main_keyboard():
     """Главная клавиатура для пользователей"""
     builder = InlineKeyboardBuilder()
     
-    builder.button(text="📱 Выбор устройства", callback_data="choose_device")
+    builder.button(text="🛒 Приобрести подписку ВПН", callback_data="buy_vpn")
     builder.button(text="📋 Приобретенные услуги", callback_data="my_orders")
     builder.button(text="🆘 Помощь", callback_data="help")
     

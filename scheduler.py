@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 import asyncio
 from config import Config
 import database
+import xui_service
 
 class NotificationScheduler:
     def __init__(self, bot):
@@ -26,12 +27,12 @@ class NotificationScheduler:
             
             # Получаем подписки, которые истекают сегодня или уже просрочены
             cursor.execute('''
-            SELECT o.id, o.user_id, o.device_type, o.months_count, o.expiration_date, 
-                   o.amount, o.order_date,
-                   u.first_name, u.username
+            SELECT o.id, o.tg_user_id, o.device_type, o.months_count, o.expiration_date,
+                   o.amount, o.order_date, o.xui_client_uuid, o.xui_inbound_id,
+                   u.first_name, u.tg_username
             FROM orders o
-            LEFT JOIN users u ON o.user_id = u.user_id
-            WHERE o.status = 'approved' 
+            LEFT JOIN users u ON o.tg_user_id = u.tg_user_id
+            WHERE o.status = 'approved'
             AND o.expiration_date IS NOT NULL
             ''')
             
@@ -44,7 +45,7 @@ class NotificationScheduler:
             expired_orders = []
             
             for order in all_orders:
-                order_id, user_id, device_type, months_count, expiration_date, amount, order_date, first_name, username = order
+                order_id, user_id, device_type, months_count, expiration_date, amount, order_date, xui_uuid, xui_inbound_id, first_name, username = order
                 
                 print(f"\n📦 Заказ #{order_id}:")
                 print(f"   👤 Пользователь: {first_name} (@{username})")
@@ -76,7 +77,7 @@ class NotificationScheduler:
                     })
                 
                 elif expire_date_date < today:
-                    print(f"   ⚠️ ПРОСРОЧЕН! УДАЛЯЕМ...")
+                    print(f"   ⚠️ ПРОСРОЧЕН! ОТКЛЮЧАЕМ и УДАЛЯЕМ...")
                     expired_orders.append({
                         'order_id': order_id,
                         'user_id': user_id,
@@ -88,11 +89,17 @@ class NotificationScheduler:
                         'expire_date': expire_date,
                         'order_date': order_date
                     })
-                    
-                    # НЕМЕДЛЕННО УДАЛЯЕМ просроченный заказ из БД
-                    success, message = self.db.delete_order(order_id)
+
+                    # Удаляем все связанные заказы из БД и отключаем XUI клиента
+                    success, message, del_xui_uuid, del_xui_inbound_id = self.db.delete_order(order_id)
                     if success:
-                        print(f"   ✅ Заказ #{order_id} удален из БД")
+                        print(f"   ✅ {message}")
+                        if del_xui_uuid and del_xui_inbound_id:
+                            try:
+                                xui_service.set_client_enabled(del_xui_inbound_id, del_xui_uuid, False)
+                                print(f"   ✅ XUI клиент отключён: {del_xui_uuid[:8]}...")
+                            except Exception as e:
+                                print(f"   ❌ Ошибка отключения XUI клиента: {e}")
                     else:
                         print(f"   ❌ Ошибка удаления заказа #{order_id}: {message}")
             

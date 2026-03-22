@@ -94,17 +94,19 @@ async def cancel_action(callback: CallbackQuery, state: FSMContext):
 
 # ========== ПОКУПКА УСЛУГ ==========
 
-@router.callback_query(F.data == "choose_device")
-async def choose_device(callback: CallbackQuery, state: FSMContext):
-    """Пользователь выбрал 'Выбор устройства'"""
+@router.callback_query(F.data == "buy_vpn")
+async def buy_vpn(callback: CallbackQuery):
+    """Кнопка покупки — отправляем ссылку на сайт"""
     if is_admin(callback.from_user.id, callback.from_user.username):
         await callback.answer("❌ Администраторам недоступно")
         return
-    await callback.message.edit_text(
-        Config.MESSAGES["choose_device"],
-        reply_markup=keyboards.get_device_keyboard()
+    await callback.message.answer(
+        "🛒 <b>Для оформления подписки перейдите на наш сайт:</b>\n\n"
+        "🔗 http://148.253.210.27:8080\n\n"
+        "На сайте выберите устройство, срок подписки и загрузите скриншот оплаты. "
+        "После подтверждения вы получите ключ подключения здесь в боте.",
+        reply_markup=keyboards.get_back_keyboard()
     )
-    await state.set_state(states.UserStates.choosing_device)
     await callback.answer()
 
 @router.callback_query(F.data.startswith("device_"), states.UserStates.choosing_device)
@@ -247,49 +249,51 @@ async def process_screenshot(message: Message, state: FSMContext, db: database.D
     else:
         file_id = message.document.file_id
     
-    # Генерируем временный ID
-    temp_id = len(pending_payments) + 1
-    
-    # Сохраняем во временное хранилище
-    pending_payments[temp_id] = {
-        'user_id': message.from_user.id,
-        'device_type': device_type,
-        'months_count': months_count,
-        'screenshot_file_id': file_id,
-        'timestamp': datetime.now().isoformat()
-    }
-    
-    print(f"✅ Временный платеж #{temp_id} создан для пользователя {message.from_user.id}")
-    
     # Получаем информацию о пользователе (ЗАЩИТА ОТ ОШИБОК)
     user_id = message.from_user.id
     username = message.from_user.username or "без username"
     first_name = message.from_user.first_name or "Неизвестный"
-    
+
     # Проверяем, есть ли пользователь в БД, если нет - добавляем
     user_in_db = db.get_user(user_id)
     if not user_in_db:
         print(f"⚠️ Пользователь {user_id} не найден в БД, добавляем...")
         db.add_user(user_id, username, first_name)
-        user_in_db = {'user_id': user_id, 'username': username, 'first_name': first_name}
-    
+
+    # Сохраняем заказ в БД сразу (не теряется при перезапуске)
+    temp_id = db.create_pending_order(
+        user_id=user_id,
+        username=username,
+        first_name=first_name,
+        device_type=device_type,
+        months_count=months_count,
+        screenshot_file_id=file_id,
+    )
+
+    if not temp_id:
+        await message.answer("❌ Ошибка при сохранении заказа. Попробуйте ещё раз.", reply_markup=keyboards.get_main_keyboard())
+        await state.clear()
+        return
+
+    print(f"✅ Pending-заказ #{temp_id} сохранён в БД для пользователя {user_id}")
+
     amount = months_count * Config.PRICE_PER_MONTH
-    
-    # Отправляем уведомление всем админам - ВАЖНО: ПРАВИЛЬНЫЕ CALLBACK_DATA
+
+    # Отправляем уведомление всем админам
     admin_ids = Config.ADMIN_IDS.copy()
-    
+
     for admin_id in admin_ids:
         try:
             keyboard = InlineKeyboardBuilder()
-            
-            # ВАЖНО: Используем callback_data с префиксом temp_ для обработки в admin_handlers
+
+            # Используем db_ prefix — заказ уже в БД, не теряется при перезапуске
             keyboard.add(InlineKeyboardButton(
-                text="📝 Отправить VPN данные", 
-                callback_data=f"send_vpn_temp_{temp_id}"  # send_vpn_temp_123
+                text="📝 Отправить VPN данные",
+                callback_data=f"send_vpn_db_{temp_id}"
             ))
             keyboard.add(InlineKeyboardButton(
-                text="❌ Отклонить", 
-                callback_data=f"reject_temp_{temp_id}"  # reject_temp_123
+                text="❌ Отклонить",
+                callback_data=f"reject_db_{temp_id}"
             ))
             keyboard.adjust(1)
             
@@ -352,27 +356,40 @@ async def show_my_orders(callback: CallbackQuery, db: database.Database):
         await callback.answer("❌ Администраторам недоступно")
         return
     
-    orders = db.get_user_orders(callback.from_user.id)
-    
+    orders = db.get_user_orders(callback.from_user.id, callback.from_user.username)
+
     if not orders:
         await callback.message.answer(
-            "У вас пока нет приобретенных услуг.\n"
-            "После подтверждения оплаты администратором, услуги появятся здесь.",
+            "У вас пока нет заказов.\n"
+            "После оплаты и подтверждения администратором ключ появится здесь.",
             reply_markup=keyboards.get_back_keyboard()
         )
         await callback.answer()
         return
-    
-    text = "📋 Ваши приобретенные услуги:\n\n"
-    
+
+    device_names = {
+        "macbook": "MacBook",
+        "iphone": "iPhone",
+        "phone": "Телефон",
+        "android": "Android",
+        "windows": "Windows",
+    }
+
+    text = "📋 Ваши заказы:\n\n"
+
     for i, order in enumerate(orders, 1):
-        device_names = {
-            "macbook": "MacBook",
-            "phone": "Телефон",
-            "windows": "Windows"
-        }
         device = device_names.get(order['device_type'], order['device_type'])
-        
+        status = order.get('status', 'approved')
+
+        if status == 'pending':
+            text += (
+                f"{i}. ⏳ <b>Ожидает подтверждения</b>\n"
+                f"   📱 {device} — {order['months_count']} мес.\n"
+                f"   💰 {order['amount']} руб.\n"
+                f"   Оплата получена, администратор проверяет и скоро выдаст ключ.\n\n"
+            )
+            continue
+
         # Дата покупки
         purchase_date_str = ""
         if order['order_date'] and order['order_date'] != "None":
@@ -393,8 +410,7 @@ async def show_my_orders(callback: CallbackQuery, db: database.Database):
                     purchase_date_str = order_date_str.strftime("%d.%m.%Y %H:%M")
             except Exception as e:
                 print(f"Ошибка форматирования даты покупки: {e}")
-        
-        # Если даты покупки нет, рассчитываем
+
         if not purchase_date_str and order['expiration_date']:
             try:
                 expire_date_str = order['expiration_date']
@@ -403,16 +419,14 @@ async def show_my_orders(callback: CallbackQuery, db: database.Database):
                     expire_date = datetime.fromisoformat(expire_date_str)
                 else:
                     expire_date = expire_date_str
-                months = order['months_count']
-                purchase_date = expire_date - timedelta(days=30*months)
+                purchase_date = expire_date - timedelta(days=30 * order['months_count'])
                 purchase_date_str = purchase_date.strftime("%d.%m.%Y %H:%M")
             except Exception as e:
                 print(f"Ошибка расчета даты покупки: {e}")
-        
+
         if not purchase_date_str:
             purchase_date_str = "Дата не указана"
-        
-        # Дата окончания
+
         expire_info = ""
         if order['expiration_date']:
             try:
@@ -420,18 +434,17 @@ async def show_my_orders(callback: CallbackQuery, db: database.Database):
                 if isinstance(expire_date_str, str):
                     expire_date_str = expire_date_str.replace('Z', '+00:00')
                     expire_date = datetime.fromisoformat(expire_date_str)
-                    expire_info = f"\n   ⏰ Действует до: {expire_date.strftime('%d.%m.%Y')}"
                 else:
                     expire_date = expire_date_str
-                    expire_info = f"\n   ⏰ Действует до: {expire_date.strftime('%d.%m.%Y')}"
+                expire_info = f"\n   ⏰ Действует до: {expire_date.strftime('%d.%m.%Y')}"
             except Exception as e:
                 print(f"Ошибка форматирования даты окончания: {e}")
-        
-        text += f"{i}. {device} - {order['months_count']} мес.\n"
+
+        text += f"{i}. ✅ {device} — {order['months_count']} мес.\n"
         text += f"   💰 {order['amount']} руб.\n"
         text += f"   📅 Приобретено: {purchase_date_str}{expire_info}\n\n"
-    
-    await callback.message.answer(text, reply_markup=keyboards.get_back_keyboard())
+
+    await callback.message.answer(text, parse_mode="HTML", reply_markup=keyboards.get_back_keyboard())
     await callback.answer()
 
 @router.callback_query(F.data == "help")

@@ -1,0 +1,117 @@
+{% extends "base.html" %}
+{% block title %}Статус заказа #{{ order_id }}{% endblock %}
+
+{% block content %}
+<div class="text-center mb-8">
+    <h1 class="text-2xl font-bold">Заказ #{{ order_id }}</h1>
+</div>
+
+<!-- Ожидание -->
+<div id="state_pending" class="card rounded-xl p-8 text-center hidden">
+    <div class="text-5xl mb-4">⏳</div>
+    <h2 class="text-xl font-semibold mb-2">Ожидаем подтверждения оплаты</h2>
+    <p class="text-slate-400">Администратор проверяет ваш скриншот. Обычно это занимает до 15 минут.</p>
+    <div class="mt-4 text-slate-500 text-sm">Страница обновляется автоматически...</div>
+</div>
+
+<!-- Одобрен -->
+<div id="state_approved" class="space-y-6 hidden">
+    <div class="card rounded-xl p-6 text-center border border-green-700">
+        <div class="text-4xl mb-3">✅</div>
+        <h2 class="text-xl font-semibold text-green-400 mb-1">Оплата подтверждена!</h2>
+        <p class="text-slate-400 text-sm">Подписка активна до <span id="expires_at" class="text-white font-semibold"></span></p>
+    </div>
+
+    <div class="card rounded-xl p-6">
+        <h3 class="font-semibold mb-3">Ваш ключ подключения</h3>
+        <div class="bg-slate-900 rounded-lg p-3 mb-3 break-all font-mono text-xs text-indigo-300" id="vpn_key"></div>
+        <button onclick="copyKey()" class="btn-primary w-full text-white py-2 rounded-lg font-semibold transition-opacity">
+            📋 Скопировать ключ
+        </button>
+        <p id="copy_hint" class="text-green-400 text-sm text-center mt-2 hidden">Скопировано!</p>
+    </div>
+
+    <div class="card rounded-xl p-6">
+        <h3 class="font-semibold mb-3">Инструкция по подключению</h3>
+        <div id="instructions" class="text-slate-300 text-sm space-y-1"></div>
+    </div>
+
+    <div class="card rounded-xl p-6 border border-indigo-800">
+        <h3 class="font-semibold mb-2">📱 Подпишитесь на уведомления в Telegram</h3>
+        <p class="text-slate-400 text-sm mb-4">За 3 дня до окончания подписки вы получите напоминание в Telegram.</p>
+        <a id="tg_link" href="https://t.me/totoev_server_bot" target="_blank"
+            class="btn-primary flex items-center justify-center gap-2 text-white py-3 rounded-xl font-semibold transition-opacity">
+            Открыть Telegram бот
+        </a>
+    </div>
+</div>
+
+<!-- Отклонён -->
+<div id="state_rejected" class="card rounded-xl p-8 text-center hidden border border-red-800">
+    <div class="text-5xl mb-4">❌</div>
+    <h2 class="text-xl font-semibold text-red-400 mb-2">Оплата отклонена</h2>
+    <p class="text-slate-400">Если вы уверены что оплатили — свяжитесь с поддержкой.</p>
+</div>
+
+<script>
+    const orderId = {{ order_id }};
+    let pollInterval;
+
+    async function checkStatus() {
+        try {
+            const resp = await fetch(`/api/orders/status/${orderId}`);
+            const data = await resp.json();
+            showState(data);
+
+            if (data.status === 'approved' || data.status === 'rejected') {
+                clearInterval(pollInterval);
+            }
+        } catch {
+            // Продолжаем опрашивать
+        }
+    }
+
+    function showState(data) {
+        document.getElementById('state_pending').classList.add('hidden');
+        document.getElementById('state_approved').classList.add('hidden');
+        document.getElementById('state_rejected').classList.add('hidden');
+
+        if (data.status === 'approved') {
+            document.getElementById('state_approved').classList.remove('hidden');
+            document.getElementById('vpn_key').textContent = data.vpn_key;
+            document.getElementById('expires_at').textContent = data.expires_at;
+
+            // Инструкция
+            const instrEl = document.getElementById('instructions');
+            instrEl.innerHTML = data.instructions.replace(/
+/g, '<br>');
+        } else if (data.status === 'rejected') {
+            document.getElementById('state_rejected').classList.remove('hidden');
+        } else {
+            document.getElementById('state_pending').classList.remove('hidden');
+        }
+    }
+
+    function copyKey() {
+        const key = document.getElementById('vpn_key').textContent.trim();
+        if (navigator.clipboard && window.isSecureContext) {
+            navigator.clipboard.writeText(key);
+        } else {
+            const ta = document.createElement('textarea');
+            ta.value = key;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.focus();
+            ta.select();
+            document.execCommand('copy');
+            document.body.removeChild(ta);
+        }
+        document.getElementById('copy_hint').classList.remove('hidden');
+        setTimeout(() => document.getElementById('copy_hint').classList.add('hidden'), 2000);
+    }
+
+    checkStatus();
+    pollInterval = setInterval(checkStatus, 5000);
+</script>
+{% endblock %}

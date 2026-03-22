@@ -1,462 +1,429 @@
-import sqlite3
+import psycopg2
+import psycopg2.extras
 from datetime import datetime, timedelta
+import os
+from dotenv import load_dotenv
+
+load_dotenv()
+
+DB_URL = os.getenv("DATABASE_URL", "host=museum_postgres dbname=vpn_db user=museum password=museum_pass")
 
 class Database:
-    def __init__(self, db_name="vpn_bot.db"):
-        self.db_name = db_name
-        self.init_db()
-    
+    def __init__(self, db_name=None):
+        self._ensure_tables()
+
     def get_connection(self):
-        return sqlite3.connect(self.db_name)
-    
-    def init_db(self):
-        """Инициализация базы данных"""
+        return psycopg2.connect(DB_URL, cursor_factory=psycopg2.extras.RealDictCursor)
+
+    def _ensure_tables(self):
         conn = self.get_connection()
         cursor = conn.cursor()
-        
-        # Таблица пользователей
         cursor.execute('''
-        CREATE TABLE IF NOT EXISTS users (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER UNIQUE,
-            username TEXT,
-            first_name TEXT,
-            registration_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
+            CREATE TABLE IF NOT EXISTS users (
+                id SERIAL PRIMARY KEY,
+                tg_user_id BIGINT UNIQUE,
+                tg_username VARCHAR(100),
+                first_name VARCHAR(200),
+                registration_date TIMESTAMP DEFAULT NOW()
+            )
         ''')
-        
-        # Таблица заказов
         cursor.execute('''
-        CREATE TABLE IF NOT EXISTS orders (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER,
-            device_type TEXT,
-            months_count INTEGER,
-            amount REAL,
-            screenshot_file_id TEXT,
-            order_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            status TEXT DEFAULT 'approved',
-            admin_id INTEGER,
-            processed_date TIMESTAMP,
-            vpn_data_sent BOOLEAN DEFAULT 0,
-            vpn_data TEXT,
-            expiration_date TIMESTAMP,
-            FOREIGN KEY (user_id) REFERENCES users (user_id)
-        )
+            CREATE TABLE IF NOT EXISTS orders (
+                id SERIAL PRIMARY KEY,
+                tg_user_id BIGINT,
+                tg_username VARCHAR(100),
+                first_name VARCHAR(200),
+                device_type VARCHAR(50) NOT NULL,
+                months_count INTEGER NOT NULL,
+                amount REAL NOT NULL,
+                screenshot_file_id TEXT,
+                screenshot_url TEXT,
+                status VARCHAR(20) DEFAULT 'pending',
+                source VARCHAR(20) DEFAULT 'tg',
+                admin_id BIGINT,
+                vpn_key TEXT,
+                xui_client_uuid VARCHAR(100),
+                xui_inbound_id INTEGER,
+                order_date TIMESTAMP DEFAULT NOW(),
+                approved_at TIMESTAMP,
+                expiration_date TIMESTAMP,
+                notified_3days BOOLEAN DEFAULT FALSE,
+                notified_expired BOOLEAN DEFAULT FALSE
+            )
         ''')
-        
-        # УДАЛЯЕМ все pending и rejected заказы (старые данные)
-        cursor.execute('DELETE FROM orders WHERE status != ?', ('approved',))
-        
         conn.commit()
         conn.close()
-    
+        print("✅ База данных (PostgreSQL) инициализирована")
+
     def add_user(self, user_id, username, first_name):
-        """Добавление пользователя"""
         conn = self.get_connection()
         cursor = conn.cursor()
-        
         try:
             cursor.execute(
-                'INSERT OR IGNORE INTO users (user_id, username, first_name) VALUES (?, ?, ?)',
+                '''INSERT INTO users (tg_user_id, tg_username, first_name)
+                   VALUES (%s, %s, %s)
+                   ON CONFLICT (tg_user_id) DO UPDATE SET tg_username=EXCLUDED.tg_username, first_name=EXCLUDED.first_name''',
                 (user_id, username, first_name)
             )
             conn.commit()
-            print(f"✅ Пользователь {user_id} добавлен/обновлен в БД")
             return True
         except Exception as e:
-            print(f"❌ Ошибка добавления пользователя {user_id}: {e}")
+            print(f"❌ add_user error: {e}")
             return False
         finally:
             conn.close()
-    
+
     def create_approved_order(self, user_id, device_type, months_count, screenshot_file_id, admin_id=None):
-        """Создание ПОДТВЕРЖДЕННОГО заказа в БД"""
         from config import Config
-        
         amount = months_count * Config.PRICE_PER_MONTH
-        
         conn = self.get_connection()
         cursor = conn.cursor()
-        
         try:
-            # Рассчитываем дату истечения
-            expire_date = datetime.now() + timedelta(days=30*months_count)
-            
+            expire_date = datetime.now() + timedelta(days=30 * months_count)
+            # Получаем username и first_name пользователя
+            cursor.execute('SELECT tg_username, first_name FROM users WHERE tg_user_id = %s', (user_id,))
+            user = cursor.fetchone()
+            tg_username = user['tg_username'] if user else None
+            first_name = user['first_name'] if user else None
+
             cursor.execute(
-                '''INSERT INTO orders 
-                   (user_id, device_type, months_count, amount, screenshot_file_id, 
-                    status, admin_id, expiration_date) 
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)''',
-                (user_id, device_type, months_count, amount, screenshot_file_id,
-                 'approved', admin_id, expire_date)
+                '''INSERT INTO orders
+                   (tg_user_id, tg_username, first_name, device_type, months_count, amount,
+                    screenshot_file_id, status, source, admin_id, approved_at, expiration_date)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, 'approved', 'tg', %s, NOW(), %s)
+                   RETURNING id''',
+                (user_id, tg_username, first_name, device_type, months_count, amount,
+                 screenshot_file_id, admin_id, expire_date)
             )
-            
-            # Получаем ID нового заказа
-            order_id = cursor.lastrowid
+            order_id = cursor.fetchone()['id']
             conn.commit()
-            
-            print(f"✅ Создан заказ #{order_id} для пользователя {user_id}")
             return order_id
-            
         except Exception as e:
-            print(f"❌ Ошибка создания подтвержденного заказа: {e}")
+            print(f"❌ create_approved_order error: {e}")
             return None
         finally:
             conn.close()
-    
-    def create_order_manual(self, user_id, username, first_name, device_type, months_count, 
-                           order_date_str, expire_date_str, admin_id=None):
-        """Создание заказа вручную (админом)"""
+
+    def create_order_manual(self, user_id, username, first_name, device_type, months_count,
+                            order_date_str, expire_date_str, admin_id=None):
         from config import Config
-        
         amount = months_count * Config.PRICE_PER_MONTH
-        
         conn = self.get_connection()
         cursor = conn.cursor()
-        
         try:
-            # Сначала добавляем пользователя если его нет
             cursor.execute(
-            'INSERT OR IGNORE INTO users (user_id, username, first_name) VALUES (?, ?, ?)',
-            (user_id, username or '', first_name)  # <-- ИСПРАВЛЕНО ЗДЕСЬ
+                'INSERT INTO users (tg_user_id, tg_username, first_name) VALUES (%s, %s, %s) ON CONFLICT (tg_user_id) DO NOTHING',
+                (user_id, username or '', first_name)
             )
-            
-            # Преобразуем даты
             try:
                 order_date = datetime.strptime(order_date_str, "%d.%m.%Y %H:%M")
             except:
                 order_date = datetime.now()
-            
             try:
                 expire_date = datetime.strptime(expire_date_str, "%d.%m.%Y")
             except:
-                # Рассчитываем дату окончания автоматически
-                expire_date = order_date.replace(hour=23, minute=59, second=59) + timedelta(days=30*months_count)
-            
+                expire_date = order_date + timedelta(days=30 * months_count)
+
             cursor.execute(
-                '''INSERT INTO orders 
-                   (user_id, device_type, months_count, amount, 
-                    order_date, expiration_date, status, admin_id) 
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)''',
-                (user_id, device_type, months_count, amount,
-                 order_date, expire_date, 'approved', admin_id)
+                '''INSERT INTO orders
+                   (tg_user_id, tg_username, first_name, device_type, months_count, amount,
+                    order_date, expiration_date, status, source, admin_id)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'approved', 'tg', %s)
+                   RETURNING id''',
+                (user_id, username, first_name, device_type, months_count, amount,
+                 order_date, expire_date, admin_id)
             )
-            order_id = cursor.lastrowid
+            order_id = cursor.fetchone()['id']
             conn.commit()
-            
-            print(f"✅ Создан ручной заказ #{order_id} для пользователя {user_id}")
             return order_id, "Успешно создан"
-            
         except Exception as e:
-            print(f"❌ Ошибка создания ручного заказа: {e}")
+            print(f"❌ create_order_manual error: {e}")
             return None, f"Ошибка: {str(e)}"
         finally:
             conn.close()
-    
+
     def delete_order(self, order_id):
-        """Удаление заказа по ID"""
         conn = self.get_connection()
         cursor = conn.cursor()
-        
         try:
-            # Сначала получаем информацию о заказе (для логов)
-            cursor.execute('SELECT * FROM orders WHERE id = ?', (order_id,))
-            order = cursor.fetchone()
-            
-            if not order:
-                return False, "Заказ не найден"
-            
-            # Удаляем заказ
-            cursor.execute('DELETE FROM orders WHERE id = ?', (order_id,))
+            cursor.execute('SELECT id, xui_client_uuid, xui_inbound_id FROM orders WHERE id = %s', (order_id,))
+            row = cursor.fetchone()
+            if not row:
+                return False, "Заказ не найден", None, None
+            xui_uuid = row['xui_client_uuid']
+            xui_inbound_id = row['xui_inbound_id']
+            if xui_uuid:
+                # Удаляем все заказы с этим xui_client_uuid
+                cursor.execute('SELECT id FROM orders WHERE xui_client_uuid = %s', (xui_uuid,))
+                linked_ids = [r['id'] for r in cursor.fetchall()]
+                cursor.execute('DELETE FROM orders WHERE xui_client_uuid = %s', (xui_uuid,))
+            else:
+                linked_ids = [order_id]
+                cursor.execute('DELETE FROM orders WHERE id = %s', (order_id,))
             conn.commit()
-            
-            # Логируем удаление
-            columns = ['id', 'user_id', 'device_type', 'months_count', 'amount', 
-                      'screenshot_file_id', 'order_date', 'status', 'admin_id',
-                      'processed_date', 'vpn_data_sent', 'vpn_data', 'expiration_date']
-            order_info = dict(zip(columns, order))
-            
-            print(f"🗑️ Удален заказ #{order_id}: {order_info}")
-            
-            return True, f"Заказ #{order_id} удален"
-            
+            return True, f"Удалено заказов: {len(linked_ids)}", xui_uuid, xui_inbound_id
         except Exception as e:
-            print(f"❌ Ошибка удаления заказа: {e}")
-            return False, f"Ошибка: {str(e)}"
+            print(f"❌ delete_order error: {e}")
+            return False, f"Ошибка: {str(e)}", None, None
         finally:
             conn.close()
-    
+
     def find_user_by_username_or_id(self, search_term):
-        """Поиск пользователя по username или user_id"""
         conn = self.get_connection()
         cursor = conn.cursor()
-        
         try:
-            # Убираем @ из username если есть
             if search_term.startswith('@'):
                 search_term = search_term[1:]
-            
-            # Ищем по username
-            cursor.execute(
-                'SELECT * FROM users WHERE username = ?',
-                (search_term,)
-            )
+            cursor.execute('SELECT * FROM users WHERE tg_username = %s', (search_term,))
             user = cursor.fetchone()
-            
-            # Если не нашли по username, пробуем по user_id
             if not user:
                 try:
-                    user_id = int(search_term)
-                    cursor.execute(
-                        'SELECT * FROM users WHERE user_id = ?',
-                        (user_id,)
-                    )
+                    cursor.execute('SELECT * FROM users WHERE tg_user_id = %s', (int(search_term),))
                     user = cursor.fetchone()
                 except ValueError:
                     pass
-            
             if user:
-                columns = ['id', 'user_id', 'username', 'first_name', 'registration_date']
-                user_dict = dict(zip(columns, user))
-                
-                # Получаем количество заказов пользователя
-                cursor.execute(
-                    'SELECT COUNT(*) FROM orders WHERE user_id = ?',
-                    (user_dict['user_id'],)
-                )
-                order_count = cursor.fetchone()[0]
-                user_dict['order_count'] = order_count
-                
-                return user_dict
-            
+                user = dict(user)
+                # Совместимость с прежним кодом
+                user['user_id'] = user.get('tg_user_id')
+                user['username'] = user.get('tg_username')
+                cursor.execute('SELECT COUNT(*) as cnt FROM orders WHERE tg_user_id = %s', (user['tg_user_id'],))
+                user['order_count'] = cursor.fetchone()['cnt']
+                return user
             return None
-            
         except Exception as e:
-            print(f"❌ Ошибка поиска пользователя '{search_term}': {e}")
+            print(f"❌ find_user error: {e}")
             return None
         finally:
             conn.close()
-    
-    def get_user_orders(self, user_id):
-        """Получение заказов пользователя (только approved)"""
+
+    def get_user_orders(self, user_id, tg_username=None):
         conn = self.get_connection()
         cursor = conn.cursor()
-        
         try:
+            # Если username не передан — берём из таблицы users
+            if not tg_username:
+                cursor.execute("SELECT tg_username FROM users WHERE tg_user_id = %s", (user_id,))
+                urow = cursor.fetchone()
+                tg_username = urow["tg_username"] if urow else None
             cursor.execute(
-                'SELECT * FROM orders WHERE user_id = ? AND status = ? ORDER BY order_date DESC',
-                (user_id, 'approved')
+                """SELECT * FROM orders
+                   WHERE (tg_user_id = %s OR (tg_username = %s AND %s IS NOT NULL))
+                   AND status IN ('approved', 'pending')
+                   ORDER BY order_date DESC""",
+                (user_id, tg_username, tg_username)
             )
-            orders = cursor.fetchall()
-            
-            # Преобразуем в список словарей
-            columns = ['id', 'user_id', 'device_type', 'months_count', 'amount', 
-                      'screenshot_file_id', 'order_date', 'status', 'admin_id',
-                      'processed_date', 'vpn_data_sent', 'vpn_data', 'expiration_date']
+            rows = cursor.fetchall()
             result = []
-            for order in orders:
-                result.append(dict(zip(columns, order)))
-            
+            for r in rows:
+                d = dict(r)
+                d["user_id"] = d.get("tg_user_id")
+                result.append(d)
             return result
         except Exception as e:
-            print(f"❌ Ошибка получения заказов пользователя {user_id}: {e}")
+            print(f"get_user_orders error: {e}")
             return []
         finally:
             conn.close()
+
     
     def get_pending_orders(self):
-        """Этот метод больше не нужен, но оставляем для совместимости"""
         return []
-    
+
     def get_order(self, order_id):
-        """Получение заказа по ID"""
         conn = self.get_connection()
         cursor = conn.cursor()
-        
         try:
-            cursor.execute('SELECT * FROM orders WHERE id = ?', (order_id,))
-            order = cursor.fetchone()
-            
-            if order:
-                columns = ['id', 'user_id', 'device_type', 'months_count', 'amount', 
-                          'screenshot_file_id', 'order_date', 'status', 'admin_id',
-                          'processed_date', 'vpn_data_sent', 'vpn_data', 'expiration_date']
-                return dict(zip(columns, order))
+            cursor.execute('SELECT * FROM orders WHERE id = %s', (order_id,))
+            row = cursor.fetchone()
+            if row:
+                d = dict(row)
+                d['user_id'] = d.get('tg_user_id')
+                return d
             return None
         except Exception as e:
-            print(f"❌ Ошибка получения заказа #{order_id}: {e}")
+            print(f"❌ get_order error: {e}")
             return None
         finally:
             conn.close()
-    
-    def update_order_status(self, order_id, status, admin_id=None):
-        """Обновление статуса заказа"""
+
+    def get_orders_by_month(self, year, month):
         conn = self.get_connection()
         cursor = conn.cursor()
-        
         try:
             cursor.execute(
-                'UPDATE orders SET status = ?, admin_id = ?, processed_date = CURRENT_TIMESTAMP WHERE id = ?',
-                (status, admin_id, order_id)
+                """SELECT * FROM orders
+                   WHERE EXTRACT(YEAR FROM order_date) = %s
+                   AND EXTRACT(MONTH FROM order_date) = %s
+                   AND status = 'approved'
+                   ORDER BY order_date DESC""",
+                (year, month)
+            )
+            rows = cursor.fetchall()
+            result = []
+            for r in rows:
+                d = dict(r)
+                d['user_id'] = d.get('tg_user_id')
+                result.append(d)
+            return result
+        except Exception as e:
+            print(f"❌ get_orders_by_month error: {e}")
+            return []
+        finally:
+            conn.close()
+
+    def get_all_approved_orders(self, limit=100):
+        conn = self.get_connection()
+        cursor = conn.cursor()
+        try:
+            cursor.execute(
+                """SELECT o.id as order_id, o.tg_user_id as user_id, o.device_type,
+                          o.months_count, o.amount, o.order_date, o.expiration_date,
+                          o.status, o.first_name, o.tg_username as username
+                   FROM orders o
+                   WHERE o.status = 'approved'
+                   ORDER BY o.order_date DESC NULLS LAST
+                   LIMIT %s""",
+                (limit,)
+            )
+            return [dict(r) for r in cursor.fetchall()]
+        except Exception as e:
+            print(f"❌ get_all_approved_orders error: {e}")
+            return []
+        finally:
+            conn.close()
+
+    def get_user(self, user_id):
+        conn = self.get_connection()
+        cursor = conn.cursor()
+        try:
+            cursor.execute('SELECT * FROM users WHERE tg_user_id = %s', (user_id,))
+            row = cursor.fetchone()
+            if row:
+                d = dict(row)
+                d['user_id'] = d.get('tg_user_id')
+                d['username'] = d.get('tg_username')
+                return d
+            return None
+        except Exception as e:
+            print(f"❌ get_user error: {e}")
+            return None
+        finally:
+            conn.close()
+
+    def create_pending_order(self, user_id, username, first_name, device_type, months_count, screenshot_file_id):
+        """Создаёт pending-заказ из бота в БД (замена pending_payments dict)"""
+        from config import Config
+        amount = months_count * Config.PRICE_PER_MONTH
+        conn = self.get_connection()
+        cursor = conn.cursor()
+        try:
+            cursor.execute(
+                '''INSERT INTO orders
+                   (tg_user_id, tg_username, first_name, device_type, months_count, amount,
+                    screenshot_file_id, status, source)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                   RETURNING id''',
+                (user_id, username, first_name, device_type, months_count, amount,
+                 screenshot_file_id, 'pending', 'tg')
+            )
+            order_id = cursor.fetchone()['id']
+            conn.commit()
+            return order_id
+        except Exception as e:
+            print(f"❌ create_pending_order error: {e}")
+            return None
+        finally:
+            conn.close()
+
+    def get_pending_order(self, order_id):
+        """Получает pending-заказ по ID"""
+        conn = self.get_connection()
+        cursor = conn.cursor()
+        try:
+            cursor.execute(
+                "SELECT * FROM orders WHERE id = %s AND status = 'pending'",
+                (order_id,)
+            )
+            row = cursor.fetchone()
+            if row:
+                d = dict(row)
+                d['user_id'] = d.get('tg_user_id')
+                return d
+            return None
+        except Exception as e:
+            print(f"❌ get_pending_order error: {e}")
+            return None
+        finally:
+            conn.close()
+
+    def approve_pending_order(self, order_id, admin_id, vpn_key=None, xui_client_uuid=None, xui_inbound_id=None, expire_date=None):
+        """Переводит pending-заказ в approved, выставляет expiration_date"""
+        conn = self.get_connection()
+        cursor = conn.cursor()
+        try:
+            cursor.execute("SELECT * FROM orders WHERE id = %s AND status = 'pending'", (order_id,))
+            order = cursor.fetchone()
+            if not order:
+                return False
+            if expire_date is None:
+                expire_date = datetime.now() + timedelta(days=30 * order['months_count'])
+            cursor.execute(
+                '''UPDATE orders SET
+                   status = %s, admin_id = %s, approved_at = NOW(),
+                   expiration_date = %s, vpn_key = %s,
+                   xui_client_uuid = %s, xui_inbound_id = %s
+                   WHERE id = %s''',
+                ('approved', admin_id, expire_date, vpn_key, xui_client_uuid, xui_inbound_id, order_id)
             )
             conn.commit()
             return True
         except Exception as e:
-            print(f"❌ Ошибка обновления статуса заказа #{order_id}: {e}")
+            print(f"❌ approve_pending_order error: {e}")
             return False
         finally:
             conn.close()
-    
-    def get_user(self, user_id):
-        """Получение пользователя по ID"""
-        conn = self.get_connection()
-        cursor = conn.cursor()
-        
-        try:
-            cursor.execute('SELECT * FROM users WHERE user_id = ?', (user_id,))
-            user = cursor.fetchone()
-            
-            if user:
-                columns = ['id', 'user_id', 'username', 'first_name', 'registration_date']
-                return dict(zip(columns, user))
-            return None
-        except Exception as e:
-            print(f"❌ Ошибка получения пользователя {user_id}: {e}")
-            return None
-        finally:
-            conn.close()
-    
-    # Временная функция для отладки
-    def debug_january_orders(self):
-        """Отладка заказов за январь 2026"""
-        conn = self.get_connection()
-        cursor = conn.cursor()
-        
-        print("🔍 ОТЛАДКА: Все заказы за январь 2026:")
-        
-        # 1. Все заказы
-        cursor.execute('SELECT id, order_date FROM orders WHERE status = "approved" ORDER BY id')
-        all_orders = cursor.fetchall()
-        
-        for order_id, order_date in all_orders:
-            print(f"   #{order_id}: {order_date}")
-        
-        # 2. Проверка конкретно января 2026
-        cursor.execute('''
-        SELECT id, order_date FROM orders 
-        WHERE strftime('%Y-%m', order_date) = '2026-01'
-        AND status = 'approved'
-        ORDER BY id
-        ''')
-        january_orders = cursor.fetchall()
-        
-        print(f"📊 Заказов в январе 2026 по запросу: {len(january_orders)}")
-        for order_id, order_date in january_orders:
-            print(f"   #{order_id}: {order_date}")
-        
-        conn.close()
 
-    def get_orders_by_month(self, year, month):
-        """Получение заказов за определенный месяц (только approved) - ИСПРАВЛЕННАЯ ВЕРСИЯ"""
+    def reject_pending_order(self, order_id):
+        """Переводит pending-заказ в rejected"""
         conn = self.get_connection()
         cursor = conn.cursor()
-        
         try:
-            # Формируем даты начала и конца месяца
-            start_date = f"{year:04d}-{month:02d}-01"
-            if month == 12:
-                end_date = f"{year+1:04d}-01-01"
-            else:
-                end_date = f"{year:04d}-{month+1:02d}-01"
-            
-            print(f"🔍 SQL запрос заказов за {month}.{year}:")
-            print(f"   Начало: {start_date}")
-            print(f"   Конец: {end_date}")
-            
-            # ИСПРАВЛЕННЫЙ ЗАПРОС: используем strftime для правильного извлечения месяца
             cursor.execute(
-                '''SELECT * FROM orders 
-                WHERE strftime('%Y-%m', order_date) = ?
-                AND status = ?
-                ORDER BY order_date DESC''',
-                (f"{year:04d}-{month:02d}", 'approved')
+                "UPDATE orders SET status = %s WHERE id = %s AND status = 'pending'",
+                ('rejected', order_id)
             )
-            orders = cursor.fetchall()
-            
-            print(f"📊 Найдено заказов: {len(orders)}")
-            
-            columns = ['id', 'user_id', 'device_type', 'months_count', 'amount', 
-                    'screenshot_file_id', 'order_date', 'status', 'admin_id',
-                    'processed_date', 'vpn_data_sent', 'vpn_data', 'expiration_date']
-            
-            result = []
-            for order in orders:
-                result.append(dict(zip(columns, order)))
-            
-            return result
+            conn.commit()
+            return cursor.rowcount > 0
         except Exception as e:
-            print(f"❌ Ошибка получения заказов по месяцу {month}.{year}: {e}")
-            return []
+            print(f"❌ reject_pending_order error: {e}")
+            return False
         finally:
             conn.close()
-    
-    def get_all_approved_orders(self, limit=100):
-        """Получение всех подтвержденных заказов (для показа покупателей)"""
+
+    def get_active_order_for_device(self, tg_user_id, tg_username, device_type):
+        """Найти активный одобренный заказ пользователя для данного типа устройства"""
         conn = self.get_connection()
         cursor = conn.cursor()
-        
         try:
-            # Получаем данные с join пользователей
-            cursor.execute('''
-            SELECT 
-                o.id as order_id,
-                o.user_id,
-                o.device_type,
-                o.months_count,
-                o.amount,
-                o.order_date,
-                o.expiration_date,
-                o.status,
-                u.first_name,
-                u.username
-            FROM orders o
-            LEFT JOIN users u ON o.user_id = u.user_id
-            WHERE o.status = 'approved'
-            ORDER BY 
-                CASE 
-                    WHEN o.order_date IS NOT NULL THEN o.order_date
-                    WHEN o.expiration_date IS NOT NULL THEN o.expiration_date
-                    ELSE '2000-01-01'
-                END DESC
-            LIMIT ?
-            ''', (limit,))
-            
-            orders = cursor.fetchall()
-            
-            # Форматируем результат
-            result = []
-            for order in orders:
-                (order_id, user_id, device_type, months_count, amount, 
-                 order_date, expiration_date, status, first_name, username) = order
-                
-                result.append({
-                    'order_id': order_id,
-                    'user_id': user_id,
-                    'device_type': device_type,
-                    'months_count': months_count,
-                    'amount': amount,
-                    'order_date': order_date,
-                    'expiration_date': expiration_date,
-                    'status': status,
-                    'first_name': first_name,
-                    'username': username
-                })
-            
-            return result
+            cursor.execute(
+                """SELECT * FROM orders
+                   WHERE (tg_user_id = %s OR (tg_username = %s AND %s IS NOT NULL))
+                   AND device_type = %s
+                   AND status = 'approved'
+                   AND xui_client_uuid IS NOT NULL
+                   ORDER BY expiration_date DESC
+                   LIMIT 1""",
+                (tg_user_id, tg_username, tg_username, device_type)
+            )
+            row = cursor.fetchone()
+            if row:
+                d = dict(row)
+                d['user_id'] = d.get('tg_user_id')
+                return d
+            return None
         except Exception as e:
-            print(f"❌ Ошибка получения всех подтвержденных заказов: {e}")
-            return []
+            print(f"❌ get_active_order_for_device error: {e}")
+            return None
         finally:
             conn.close()
-            

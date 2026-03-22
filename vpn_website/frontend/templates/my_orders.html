@@ -1,0 +1,92 @@
+{% extends "base.html" %}
+{% block title %}Мои заказы{% endblock %}
+
+{% block content %}
+<h1 class="text-2xl font-bold mb-6 gradient-text">Мои заказы</h1>
+
+<div class="card rounded-xl p-6 mb-6">
+    <p class="text-slate-400 text-sm mb-4">Введите ваш Telegram username чтобы посмотреть активные подписки:</p>
+    <div class="flex flex-col sm:flex-row gap-3">
+        <div class="flex items-center gap-2 flex-1">
+            <span class="text-slate-400">@</span>
+            <input type="text" id="username_input" placeholder="username"
+                class="flex-1 bg-slate-800 border border-slate-600 rounded-lg px-4 py-2 text-white focus:outline-none focus:border-indigo-500">
+        </div>
+        <button onclick="loadOrders()" class="btn-primary text-white px-6 py-2 rounded-lg font-semibold transition-opacity w-full sm:w-auto">
+            Найти
+        </button>
+    </div>
+</div>
+
+<div id="result"></div>
+
+<script>
+async function loadOrders() {
+    const username = document.getElementById('username_input').value.trim().replace(/^@/, '');
+    if (!username) return;
+
+    const res = document.getElementById('result');
+    res.innerHTML = '<p class="text-slate-400">Загружаем...</p>';
+
+    try {
+        const resp = await fetch(`/api/orders/my/${username}`);
+        const orders = await resp.json();
+
+        if (!orders.length) {
+            res.innerHTML = '<div class="card rounded-xl p-6 text-center text-slate-400">Активных подписок не найдено</div>';
+            return;
+        }
+
+        res.innerHTML = orders.map(o => `
+            <div class="card rounded-xl p-6 mb-4">
+                <div class="flex justify-between items-start mb-3">
+                    <div>
+                        <span class="text-sm text-slate-400">Заказ #${o.order_id}</span>
+                        <div class="font-semibold">${deviceLabel(o.device_type)}</div>
+                    </div>
+                    <div class="text-right">
+                        <div class="text-xs text-slate-400">до</div>
+                        <div class="font-bold text-green-400">${o.expires_at}</div>
+                    </div>
+                </div>
+                ${o.vpn_key ? `
+                <div class="bg-slate-900 rounded-lg p-3 mb-3 break-all font-mono text-xs text-indigo-300">${o.vpn_key}</div>
+                <button onclick="copyText('${o.vpn_key.replace(/'/g, "\'")}')"
+                    class="btn-primary w-full text-white py-2 rounded-lg font-semibold text-sm transition-opacity mb-2">
+                    📋 Скопировать ключ
+                </button>
+                ` : ''}
+                <div class="text-slate-400 text-sm">${(o.instructions || '').replace(/
+/g,'<br>')}</div>
+            </div>
+        `).join('');
+    } catch {
+        res.innerHTML = '<div class="card rounded-xl p-6 text-center text-red-400">Ошибка загрузки</div>';
+    }
+}
+
+function deviceLabel(d) {
+    return {iphone:'📱 iPhone', android:'🤖 Android', macbook:'💻 MacBook', windows:'🖥️ Windows'}[d] || d;
+}
+
+function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(text);
+    } else {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus(); ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+    }
+    alert('Ключ скопирован!');
+}
+
+document.getElementById('username_input').addEventListener('keydown', e => {
+    if (e.key === 'Enter') loadOrders();
+});
+</script>
+{% endblock %}

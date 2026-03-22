@@ -8,6 +8,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from config import Config
 import database
+import xui_service
 from keyboards import get_admin_keyboard, get_back_keyboard
 import states
 from user_handlers import pending_payments  # Импортируем временные платежи
@@ -145,7 +146,7 @@ async def admin_stats(callback: CallbackQuery, db: database.Database):
     
     try:
         from datetime import datetime
-        current_year = datetime.now().year
+        current_year = 2026
         current_month = datetime.now().month
         
         print(f"📅 Запрашиваю заказы за {current_month}.{current_year}")
@@ -279,9 +280,10 @@ async def show_all_customers(callback: CallbackQuery, db: database.Database):
                 if formatted_expire:
                     expire_info = f"\n   ⏰ Истекает: {formatted_expire}"
             username_display = f"@{order['username']}" if order['username'] else "без username"
-            first_name_display = order['first_name'] if order['first_name'] else f"ID: {order['user_id']}"
+            first_name_display = order['first_name'] if order['first_name'] else username_display
+            id_display = order['user_id'] if order['user_id'] else order['username']
             text += f"{i}. {first_name_display} {username_display}\n"
-            text += f"   🆔 ID: {order['user_id']}\n"
+            text += f"   🆔 TG: {id_display}\n"
             text += f"   📱 Устройство: {device}\n"
             text += f"   📅 Месяцев: {order['months_count']}\n"
             text += f"   💰 Сумма: {order['amount']} руб.\n"
@@ -395,9 +397,18 @@ async def delete_order_confirm(message: Message, state: FSMContext, db: database
     confirmation_text = message.text.strip().upper()
     expected_text = f"ДА, УДАЛИТЬ #{order_id}"
     if confirmation_text == expected_text.upper():
-        success, result_message = db.delete_order(order_id)
+        # Удаляем все связанные заказы из БД (по xui_client_uuid) + XUI клиента
+        success, result_message, xui_uuid, xui_inbound_id = db.delete_order(order_id)
         if success:
-            await message.answer(f"✅ {result_message}", reply_markup=get_admin_orders_keyboard())
+            xui_deleted = False
+            if xui_uuid and xui_inbound_id:
+                try:
+                    xui_deleted = xui_service.delete_client(xui_inbound_id, xui_uuid)
+                    print(f"{'✅' if xui_deleted else '⚠️'} XUI delete_client: {xui_uuid[:8]}...")
+                except Exception as e:
+                    print(f"⚠️ Ошибка удаления клиента из XUI: {e}")
+            xui_note = "" if xui_deleted else "\n⚠️ Не удалось удалить из 3x-ui (возможно уже удалён)"
+            await message.answer(f"✅ {result_message}{xui_note}", reply_markup=get_admin_orders_keyboard())
         else:
             await message.answer(f"❌ {result_message}", reply_markup=get_admin_orders_keyboard())
     else:
@@ -1103,6 +1114,184 @@ async def receive_vpn_data(message: Message, state: FSMContext, db: database.Dat
         )
     
     await state.clear()
+
+# ========== ОБРАБОТКА DB-ПЛАТЕЖЕЙ (заказы сохранены в БД) ==========
+
+@router.callback_query(F.data.startswith("reject_db_"))
+async def reject_db_payment(callback: CallbackQuery, db: database.Database, bot):
+    """Отклонение платежа из БД"""
+    if not is_admin(callback.from_user.id, callback.from_user.username):
+        await callback.answer("❌ Нет прав!")
+        return
+
+    try:
+        order_id = int(callback.data.split("_")[2])
+        order = db.get_pending_order(order_id)
+
+        if not order:
+            await callback.answer("❌ Заказ уже обработан или не найден")
+            return
+
+        db.reject_pending_order(order_id)
+
+        user = db.get_user(order['tg_user_id'])
+        if user:
+            await bot.send_message(
+                chat_id=user['user_id'],
+                text=Config.MESSAGES["order_rejected"]
+            )
+
+        try:
+            await callback.message.edit_caption(
+                caption=f"{callback.message.caption}\n\n❌ Отклонено администратором"
+            )
+        except:
+            try:
+                await callback.message.edit_text(
+                    text=f"{callback.message.text}\n\n❌ Отклонено администратором"
+                )
+            except:
+                pass
+
+        await callback.answer("❌ Платеж отклонен")
+
+    except Exception as e:
+        print(f"❌ Ошибка в reject_db_payment: {e}")
+        import traceback
+        traceback.print_exc()
+        await callback.answer("❌ Ошибка обработки")
+
+
+@router.callback_query(F.data.startswith("send_vpn_db_"))
+async def send_vpn_data_from_db(callback: CallbackQuery, db: database.Database, bot):
+    """Автоматическое создание VPN-ключа через 3x-ui и отправка пользователю"""
+    if not is_admin(callback.from_user.id, callback.from_user.username):
+        await callback.answer("❌ Нет прав!")
+        return
+
+    try:
+        order_id = int(callback.data.split("_")[3])
+        order = db.get_pending_order(order_id)
+
+        if not order:
+            await callback.answer("❌ Заказ уже обработан или не найден")
+            return
+
+        await callback.answer("⏳ Создаю подключение...")
+
+        tg_user_id = order.get("tg_user_id")
+        tg_username = order.get("tg_username")
+        months = order["months_count"]
+        device_type = order["device_type"]
+
+        # Проверяем, есть ли уже активная подписка на это устройство
+        existing = db.get_active_order_for_device(tg_user_id, tg_username, device_type)
+        is_renewal = existing is not None
+
+        if is_renewal:
+            current_expiry = existing["expiration_date"]
+            if isinstance(current_expiry, str):
+                current_expiry = datetime.fromisoformat(current_expiry.replace("Z", "+00:00").split("+")[0])
+            ok, expire_date = xui_service.extend_client_expiry(
+                existing["xui_inbound_id"], existing["xui_client_uuid"], months, current_expiry
+            )
+            if not ok:
+                raise Exception("Не удалось продлить клиента в 3x-ui")
+            vpn_key = existing["vpn_key"]
+            xui_uuid = existing["xui_client_uuid"]
+            xui_inbound_id = existing["xui_inbound_id"]
+            conn = db.get_connection()
+            cursor = conn.cursor()
+            cursor.execute("UPDATE orders SET expiration_date = %s WHERE id = %s", (expire_date, existing["id"]))
+            conn.commit()
+            conn.close()
+            print(f"✅ Заказ #{order_id} — продление подписки, ключ прежний")
+        else:
+            label = f"{tg_username or order_id}-{device_type}-{order_id}"
+            xui_data = xui_service.create_client(label, months)
+            expire_date = datetime.now() + timedelta(days=30 * months)
+            vpn_key = xui_data["vless_key"]
+            xui_uuid = xui_data["uuid"]
+            xui_inbound_id = xui_data["inbound_id"]
+            print(f"✅ Заказ #{order_id} одобрен, новый VPN-ключ создан")
+
+        # Сохраняем в БД
+        success = db.approve_pending_order(
+            order_id,
+            admin_id=callback.from_user.id,
+            vpn_key=vpn_key,
+            xui_client_uuid=xui_uuid,
+            xui_inbound_id=xui_inbound_id,
+            expire_date=expire_date,
+        )
+        if not success:
+            await callback.message.answer("❌ Ошибка при обновлении заказа в БД")
+            return
+
+        instructions_map = {
+            "macbook": "1. Скачайте V2BOX из App Store\n2. Скопируйте ключ ниже → в V2BOX нажмите «+» → «Импортировать из буфера обмена»\n3. Нажмите «Подключиться»",
+            "iphone":  "1. Скачайте V2BOX из App Store\n2. Скачайте V2BOX из App Store\n2. Скопируйте ключ ниже → в V2BOX нажмите «+» → «Импортировать из буфера обмена»\n3. Нажмите «Подключиться»",
+            "phone":   "1. Скачайте V2RayTUN из App Store / Google Play\n2. Скопируйте ключ ниже → в V2RayTUN нажмите «+» → «Импортировать из буфера обмена»\n3. Нажмите «Подключиться»",
+            "android": "1. Скачайте V2RayTUN из Google Play\n2. Скопируйте ключ ниже → в V2RayTUN нажмите «+» → «Импортировать из буфера обмена»\n3. Нажмите «Подключиться»",
+            "windows": "1. Скачайте Hiddify с hiddify.com\n2. Скопируйте ключ → в Hiddify «Добавить из буфера обмена»\n3. Нажмите «Подключиться»",
+        }
+        instructions = instructions_map.get(device_type, "")
+        expires_str = expire_date.strftime("%d.%m.%Y")
+        renewal_note = "🔄 <b>Подписка продлена</b> — ключ подключения остался прежним.\n\n" if is_renewal else ""
+
+        user_text = (
+            f"✅ <b>Ваш заказ #{order_id} одобрен!</b>\n\n"
+            f"{renewal_note}"
+            f"📅 Подписка до: <b>{expires_str}</b>\n\n"
+            f"🔑 <b>Ключ подключения:</b>\n<code>{vpn_key}</code>\n\n"
+            f"📋 <b>Инструкция:</b>\n{instructions}\n\n"
+            f"🔔 За 3 дня до окончания придёт напоминание."
+        )
+
+        user_tg_id = tg_user_id
+        sent = False
+        if user_tg_id:
+            try:
+                await bot.send_message(chat_id=user_tg_id, text=user_text, parse_mode="HTML")
+                sent = True
+            except Exception as e:
+                print(f"[TG notify by id] {e}")
+        if not sent and tg_username:
+            try:
+                await bot.send_message(chat_id=f"@{tg_username}", text=user_text, parse_mode="HTML")
+                sent = True
+            except Exception as e:
+                print(f"[TG notify by username] {e}")
+
+        # Обновляем сообщение со скриншотом у админа
+        try:
+            await callback.message.edit_caption(
+                caption=f"{callback.message.caption}\n\n✅ Одобрено — ключ отправлен пользователю"
+            )
+        except:
+            try:
+                await callback.message.edit_text(
+                    text=f"{callback.message.text}\n\n✅ Одобрено — ключ отправлен пользователю"
+                )
+            except:
+                pass
+
+        notify_status = "отправлен пользователю" if sent else "⚠️ не удалось отправить (проверьте username)"
+        await callback.message.answer(
+            f"✅ <b>Заказ #{order_id} одобрен!</b>\n\n"
+            f"👤 @{tg_username or '—'}\n"
+            f"📅 Подписка до: <b>{expires_str}</b>\n"
+            f"🔑 Ключ соз��ан в 3x-ui и {notify_status}.",
+            parse_mode="HTML",
+            reply_markup=get_admin_keyboard()
+        )
+
+    except Exception as e:
+        print(f"❌ Ошибка в send_vpn_data_from_db: {e}")
+        import traceback
+        traceback.print_exc()
+        await callback.message.answer(f"❌ Ошибка создания подключения: {e}", reply_markup=get_admin_keyboard())
+
 
 # ========== ОБРАБОТКА КНОПКИ НАЗАД ==========
 

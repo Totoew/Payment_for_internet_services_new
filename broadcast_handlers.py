@@ -145,19 +145,17 @@ async def get_user_identifier_for_broadcast(message: Message, state: FSMContext,
         if found_user:
             search_method = f"по поиску {identifier}"
     
-    # Сохраняем найденного пользователя или переданный идентификатор
     if found_user:
+        # Нашли в БД
         user_id = found_user['user_id']
         username = found_user.get('username', '')
         first_name = found_user.get('first_name', 'Неизвестно')
-        
         await state.update_data(
             target_user_id=user_id,
             target_username=username,
             target_first_name=first_name,
             search_method=search_method
         )
-        
         await message.answer(
             f"✅ Пользователь найден {search_method}:\n"
             f"👤 Имя: {first_name}\n"
@@ -166,22 +164,40 @@ async def get_user_identifier_for_broadcast(message: Message, state: FSMContext,
             f"Теперь отправьте сообщение для этого пользователя:",
             reply_markup=keyboards.get_broadcast_cancel_keyboard()
         )
-        
         await state.set_state(BroadcastStates.waiting_content)
-    
+
     else:
-        # Если пользователь не найден, предлагаем варианты
-        response_text = f"❌ Пользователь '{identifier}' не найден в базе данных.\n\n"
-        response_text += "Попробуйте:\n"
-        response_text += "1. Проверить правильность написания username\n"
-        response_text += "2. Использовать ID пользователя\n"
-        response_text += "3. Или вы можете отправить сообщение напрямую по ID:\n"
-        response_text += "   Просто введите числовой ID пользователя"
-        
-        await message.answer(
-            response_text,
-            reply_markup=keyboards.get_broadcast_cancel_keyboard()
-        )
+        # Не нашли в БД — пробуем отправить напрямую через Telegram
+        chat_id = None
+        display = identifier
+
+        if identifier.isdigit():
+            chat_id = int(identifier)
+        elif identifier.startswith('@') or identifier[0].isalpha():
+            username_clean = identifier.lstrip('@')
+            chat_id = f"@{username_clean}"
+
+        if chat_id is not None:
+            await state.update_data(
+                target_user_id=chat_id,
+                target_username=identifier.lstrip('@') if not str(chat_id).lstrip('-').isdigit() else '',
+                target_first_name=display,
+                search_method="напрямую (не в БД)"
+            )
+            await message.answer(
+                f"⚠️ Пользователь <b>{identifier}</b> не найден в базе данных.\n"
+                f"Попробую отправить напрямую через Telegram.\n\n"
+                f"Отправьте сообщение для этого пользователя:",
+                parse_mode="HTML",
+                reply_markup=keyboards.get_broadcast_cancel_keyboard()
+            )
+            await state.set_state(BroadcastStates.waiting_content)
+        else:
+            await message.answer(
+                f"❌ Не удалось распознать '{identifier}'.\n"
+                f"Введите @username или числовой ID пользователя.",
+                reply_markup=keyboards.get_broadcast_cancel_keyboard()
+            )
 
 # ========== ПОЛУЧЕНИЕ КОНТЕНТА ДЛЯ РАССЫЛКИ ==========
 
@@ -248,8 +264,8 @@ async def get_broadcast_content(message: Message, state: FSMContext, db: databas
         # Получаем количество пользователей
         conn = db.get_connection()
         cursor = conn.cursor()
-        cursor.execute('SELECT COUNT(*) FROM users')
-        user_count = cursor.fetchone()[0]
+        cursor.execute('SELECT COUNT(*) as cnt FROM users')
+        user_count = cursor.fetchone()['cnt']
         conn.close()
         
         preview_text = f"📢 <b>Рассылка всем пользователям</b>\n\n"
@@ -339,7 +355,7 @@ async def confirm_broadcast(callback: CallbackQuery, state: FSMContext, db: data
             # Получаем всех пользователей
             conn = db.get_connection()
             cursor = conn.cursor()
-            cursor.execute('SELECT user_id FROM users')
+            cursor.execute('SELECT tg_user_id FROM users')
             users = cursor.fetchall()
             conn.close()
             
@@ -348,7 +364,8 @@ async def confirm_broadcast(callback: CallbackQuery, state: FSMContext, db: data
             # Отправляем прогресс
             progress_msg = await callback.message.answer(f"📤 Отправка: 0/{total_users}")
             
-            for index, (user_id,) in enumerate(users, 1):
+            for index, row in enumerate(users, 1):
+                user_id = row['tg_user_id']
                 try:
                     success = await send_message_to_user(
                         bot=bot,

@@ -1,23 +1,21 @@
 import os
 from dotenv import load_dotenv
 
-# Загружаем .env
 load_dotenv()
 
 class Config:
-    # Хардкод для теста
-    BOT_TOKEN = ""
-    ADMIN_IDS = [1685160398]
-    ADMIN_USERNAMES = [""]
-    PRICE_PER_MONTH = 50
-    CARD_NUMBER = "`` (Тбанк) или по номеру телефона ``"
-    
+    BOT_TOKEN = os.getenv("BOT_TOKEN", "")
+    ADMIN_IDS = [int(x) for x in os.getenv("ADMIN_IDS", "1685160398").split(",") if x]
+    ADMIN_USERNAMES = os.getenv("ADMIN_USERNAMES", "totoevv").split(",")
+    PRICE_PER_MONTH = int(os.getenv("PRICE_PER_MONTH", "50"))
+    CARD_NUMBER = os.getenv("CARD_NUMBER", "")
+
     INSTRUCTIONS = {
         "macbook": "Инструкция по настройке на MacBook:\n\n1. Скачайте из appstore V2BOX\n2. Скопировать отправленный ботом ключ подключения\n3. В V2BOX создать подключение и добавить ключ из буфера обмена\n4. Нажать 'Подключиться'\n5. Готово",
         "phone": "📱 Инструкция по настройке на телефоне:\n\n1. Скачайте из appstore/playmarket V2RAYTUN\n2. Скопировать отправленный ботом ключ подключения\n3. В V2RAYTUN создать подключение и добавить ключ из буфера обмена\n4. Нажать 'Подключиться'\n5. Готово",
         "windows": "🖥️ Инструкция по настройке на Windows:\n\n1. Скачайте hiddify для ОС Windows на сайте https://hiddify.com\n2. Установите hiddify на ноутбук и скопируйте отправленный ботом ключ подключения\n3. Нажмите 'Создать подключение' и 'добавить ключ из буфера обмена'\n4. Нажмите 'Подключиться'\n5. Готово"
     }
-    
+
     MESSAGES = {
         "welcome": "👋 Добро пожаловать в наш сервис!\n\nВыберите действие:",
         "choose_device": "📱 Выберите ваше устройство:",

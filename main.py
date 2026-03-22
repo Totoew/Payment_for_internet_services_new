@@ -15,7 +15,8 @@ try:
     import database
     from user_handlers import router as user_router
     from admin_handlers import router as admin_router
-    from broadcast_handlers import router as broadcast_router  
+    from broadcast_handlers import router as broadcast_router
+    from website_handlers import router as website_router  
     from scheduler import NotificationScheduler  
     
     print("✅ Все модули импортированы успешно")
@@ -48,6 +49,7 @@ async def main():
         dp.include_router(user_router)
         dp.include_router(admin_router)
         dp.include_router(broadcast_router)
+        dp.include_router(website_router)
         #dp.include_router(vpn_router)  
 
         

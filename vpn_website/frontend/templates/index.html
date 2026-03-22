@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}VPN — быстро и надёжно{% endblock %}
+
+{% block content %}
+<div class="text-center mb-12">
+    <h1 class="text-4xl font-bold mb-4 gradient-text">Быстрый VPN</h1>
+    <p class="text-slate-400 text-lg">Работает без ограничений. Настройка за 2 минуты.</p>
+</div>
+
+<!-- Баннер про бота -->
+<div class="mb-8 p-5 bg-indigo-900/40 border border-indigo-600 rounded-2xl text-center">
+    <div class="text-2xl mb-2">🤖</div>
+    <p class="text-indigo-100 font-semibold text-base mb-3">Если у вас работает Telegram — сначала запустите нашего бота!</p>
+    <p class="text-indigo-300 text-sm mb-4">Это облегчит Вам жизнь 😊 — уведомления, ключ и поддержка прямо в Telegram.</p>
+    <a href="https://t.me/totoev_server_bot" target="_blank"
+        class="inline-flex items-center gap-2 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold px-6 py-2.5 rounded-xl transition-colors text-sm">
+        Открыть @totoev_server_bot
+    </a>
+</div>
+
+<!-- Тарифы -->
+<div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-10">
+    {% for months, label in [(1,"1 месяц"),(3,"3 месяца"),(6,"6 месяцев"),(12,"12 месяцев")] %}
+    <a href="/order?months={{ months }}" class="card rounded-xl p-5 text-center hover:border-indigo-500 transition-colors cursor-pointer block">
+        <div class="text-slate-400 text-sm mb-2">{{ label }}</div>
+        <div class="text-2xl font-bold text-white">{{ price * months }} ₽</div>
+        <div class="text-slate-500 text-xs mt-1">{{ price }} ₽/мес</div>
+        {% if months == 3 %}
+        <div class="mt-2 text-xs bg-indigo-600 rounded-full px-2 py-0.5 text-white">Популярный</div>
+        {% endif %}
+    </a>
+    {% endfor %}
+</div>
+
+<!-- Устройства -->
+<div class="card rounded-xl p-6 mb-8">
+    <h2 class="text-lg font-semibold mb-4">Работает на всех устройствах</h2>
+    <div class="grid grid-cols-2 md:grid-cols-4 gap-3 text-center text-sm text-slate-400">
+        <div class="p-3 bg-slate-800 rounded-lg">📱 iPhone</div>
+        <div class="p-3 bg-slate-800 rounded-lg">🤖 Android</div>
+        <div class="p-3 bg-slate-800 rounded-lg">💻 MacBook</div>
+        <div class="p-3 bg-slate-800 rounded-lg">🖥️ Windows</div>
+    </div>
+</div>
+
+<!-- Как это работает -->
+<div class="card rounded-xl p-6 mb-8">
+    <h2 class="text-lg font-semibold mb-4">Как получить VPN</h2>
+    <div class="space-y-3 text-slate-300">
+        <div class="flex gap-3"><span class="text-indigo-400 font-bold">1.</span> Выберите тариф и устройство</div>
+        <div class="flex gap-3"><span class="text-indigo-400 font-bold">2.</span> Оплатите переводом на карту</div>
+        <div class="flex gap-3"><span class="text-indigo-400 font-bold">3.</span> Загрузите скриншот оплаты</div>
+        <div class="flex gap-3"><span class="text-indigo-400 font-bold">4.</span> Получите ключ и подключитесь за 2 минуты</div>
+    </div>
+</div>
+
+<div class="text-center">
+    <a href="/order" class="btn-primary inline-block text-white font-semibold px-10 py-3 rounded-xl text-lg transition-opacity">
+        Купить VPN
+    </a>
+</div>
+{% endblock %}
